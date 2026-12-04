@@ -8,6 +8,9 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import exh.metadata.metadata.syMetadata
+import exh.source.EH_SOURCE_ID
+import exh.source.EXH_SOURCE_ID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.datetime.TimeZone
@@ -287,6 +290,7 @@ class MangaRepositoryImpl(
                         userNotes = notes,
                         // SY -->
                         remoteUrl = url,
+                        remoteMemo = memo,
                         // SY <--
                     )
                 }
@@ -317,9 +321,9 @@ class MangaRepositoryImpl(
             .map(MangaMapper::mapLibraryView)
     }
 
-    override suspend fun getMangasWithFavoriteTimestamp(): List<Manga> {
+    override suspend fun getMangasToSync(removedSince: Long): List<Manga> {
         return database.mangaQueries
-            .getMangasWithFavoriteTimestamp(MangaMapper::mapManga)
+            .getMangasToSync(removedSince, MangaMapper::mapManga)
             .awaitAsList()
     }
 
@@ -365,6 +369,14 @@ class MangaRepositoryImpl(
                 )
             }
         }
+    }
+
+    override suspend fun getExhFavoriteMangaWithMetadata(): List<Manga> {
+        return (
+            database.mangaQueries.getFavoriteBySourceId(EH_SOURCE_ID, MangaMapper::mapManga).awaitAsList() +
+                database.mangaQueries.getFavoriteBySourceId(EXH_SOURCE_ID, MangaMapper::mapManga).awaitAsList()
+            )
+            .filter { it.memo.syMetadata() != null }
     }
     // SY <--
 }

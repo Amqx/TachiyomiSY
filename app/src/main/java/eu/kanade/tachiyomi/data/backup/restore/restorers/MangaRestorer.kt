@@ -6,15 +6,18 @@ import dev.zacsweers.metro.AssistedInject
 import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import exh.EXHMigrations
+import exh.metadata.metadata.syMetadata
+import exh.metadata.metadata.withSyMetadata
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import tachiyomi.domain.backup.model.RestoredHistory
 import tachiyomi.domain.backup.model.RestoredManga
+import tachiyomi.domain.backup.model.RestoredMergeSettings
+import tachiyomi.domain.backup.model.RestoredMergedEntry
 import tachiyomi.domain.backup.repository.RestoreRepository
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.manga.interactor.FetchInterval
-import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.repository.MangaRepository
 import kotlin.time.Clock
 
@@ -56,7 +59,16 @@ class MangaRestorer(
         val entries = backupMangas.map { backupManga ->
             RestoredManga(
                 // SY -->
-                manga = EXHMigrations.migrateBackupEntry(backupManga.getMangaImpl()),
+                manga = EXHMigrations.migrateBackupEntry(backupManga.getMangaImpl()).let { manga ->
+                    // Old backups carry metadata in flatMetadata; fold it into the memo if not already there
+                    backupManga.flatMetadata?.let { flat ->
+                        if (manga.memo.syMetadata() == null) {
+                            manga.copy(memo = manga.memo.withSyMetadata(flat.toMemoMetadata()))
+                        } else {
+                            manga
+                        }
+                    } ?: manga
+                },
                 // SY <--
                 chapters = backupManga.chapters.map { it.toChapterImpl() },
                 categoryIds = backupManga.categories.mapNotNull { backupCategoryOrder ->
@@ -71,11 +83,16 @@ class MangaRestorer(
                 tracks = backupManga.tracking.map { it.getTrackImpl() },
                 excludedScanlators = backupManga.excludedScanlators,
                 // SY -->
-                mergedMangaReferences = backupManga.mergedMangaReferences.map { it.getMergedMangaReference() },
-                flatMetadata = backupManga.flatMetadata?.let {
-                    // mangaId is assigned during restore; use 0 as placeholder
-                    it.getFlatMetadata(0L)
+                mergedEntries = backupManga.mergedEntries.map { ref ->
+                    RestoredMergedEntry(
+                        mangaUrl = ref.mangaUrl,
+                        mangaSourceId = ref.mangaSourceId,
+                        fetchChapterUpdates = ref.fetchChapterUpdates,
+                        downloadChapters = ref.downloadChapters,
+                        chapterPriority = ref.chapterPriority,
+                    )
                 },
+                mergeSettings = resolveMergeSettings(backupManga),
                 // SY <--
             )
         }
@@ -96,4 +113,30 @@ class MangaRestorer(
         }
         // SY <--
     }
+
+    // SY -->
+
+    /**
+     * The merge-level settings for a restored entry. New backups carry them in [BackupManga.mergeSettings]
+     */
+    private fun resolveMergeSettings(backupManga: BackupManga): RestoredMergeSettings? {
+        val settings = backupManga.mergeSettings
+        if (settings != null) {
+            return RestoredMergeSettings(
+                chapterSortMode = settings.chapterSortMode,
+                infoMangaUrl = settings.infoMangaUrl,
+                infoMangaSourceId = settings.infoMangaSourceId,
+            )
+        }
+        val refs = backupManga.mergedEntries
+        if (refs.isEmpty()) return null
+        val sortMode = refs.firstOrNull()?.chapterSortMode ?: 0
+        val infoRef = refs.firstOrNull { it.isInfoManga }
+        return RestoredMergeSettings(
+            chapterSortMode = sortMode,
+            infoMangaUrl = infoRef?.mangaUrl.orEmpty(),
+            infoMangaSourceId = infoRef?.mangaSourceId ?: 0L,
+        )
+    }
+    // SY <--
 }
