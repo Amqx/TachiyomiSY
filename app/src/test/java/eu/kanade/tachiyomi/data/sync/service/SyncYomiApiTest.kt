@@ -26,14 +26,22 @@ class SyncYomiApiTest {
 
     private val paused = mutableListOf<Duration>()
 
-    private fun api(server: FakeSyncServer, apiKey: String = "secret") = SyncYomiApi(
+    private fun api(
+        server: FakeSyncServer,
+        apiKey: String = "secret",
+        extraHeaders: String = "",
+        extraHeadersEnabled: Boolean = true,
+    ) = SyncYomiApi(
         http = RetryingHttp(server.client, listOf(5.seconds, 20.seconds)) { paused += it },
         host = "http://sync.example",
         apiKey = apiKey,
         deviceId = "device-1",
         deviceName = "Pixel",
+        appVersion = "1.13.2",
         protoBuf = ProtoBuf,
         json = Json { ignoreUnknownKeys = true },
+        extraHeadersEnabled = extraHeadersEnabled,
+        extraHeaders = extraHeaders,
     )
 
     private fun backup(vararg urls: String) = Backup(
@@ -152,6 +160,36 @@ class SyncYomiApiTest {
     }
 
     @Test
+    fun `a merge names the fields it carries, again on a retry, and sends no such header without them`() = runTest {
+        val server = FakeSyncServer(
+            drop(),
+            reply(200, encoded(backup()), answerHeaders()),
+            reply(200, encoded(backup()), answerHeaders()),
+        )
+
+        api(server).merge(MergeRequest(backup("/a"), cursor = 3, full = false, knownFields = "manga=1,2,106,109"))
+        api(server).merge(MergeRequest(backup("/a"), cursor = 3, full = false))
+
+        assertEquals(listOf("manga=1,2,106,109", "manga=1,2,106,109", null), server.requests.map { it.header("X-Sync-Known-Fields") })
+    }
+
+    @Test
+    fun `the kinds a server keeps fields for are read only with the feature`() = runTest {
+        val server = FakeSyncServer(
+            reply(200, """{"features":["items","known-fields"],"knownFields":{"kinds":["manga","chapter"]}}"""),
+            reply(200, """{"features":["items"],"knownFields":{"kinds":["manga"]}}"""),
+            reply(200, """{"features":["known-fields"]}"""),
+        )
+        val api = api(server)
+
+        val first = api.capabilities()
+        assertEquals(setOf("manga", "chapter"), first.knownFieldKinds)
+        assertEquals(setOf("items", "known-fields"), first.features)
+        assertEquals(emptySet<String>(), api.capabilities().knownFieldKinds)
+        assertEquals(emptySet<String>(), api.capabilities().knownFieldKinds)
+    }
+
+    @Test
     fun `an old server answers 404 and has no v2`() = runTest {
         val server = FakeSyncServer(reply(404))
 
@@ -164,6 +202,34 @@ class SyncYomiApiTest {
 
         assertTrue(api(server).supportsV2())
         assertEquals("http://sync.example/api/sync/v2/capabilities", server.requests.single().url.toString())
+    }
+
+    @Test
+    fun `the features of the capabilities are read`() = runTest {
+        val server = FakeSyncServer(reply(200, """{"version":2,"features":["parts","items"],"other":{"x":1}}"""))
+
+        assertEquals(ServerCapabilities(v2 = true, items = true, features = setOf("parts", "items")), api(server).capabilities())
+    }
+
+    @Test
+    fun `a server without the items feature does not support items`() = runTest {
+        val server = FakeSyncServer(
+            reply(200, """{"features":["parts"]}"""),
+            reply(200, """{"version":2}"""),
+            reply(200, "{}"),
+            reply(200, ""),
+            reply(200, "not json"),
+        )
+        val api = api(server)
+
+        repeat(5) { assertEquals(true to false, api.capabilities().let { it.v2 to it.items }) }
+    }
+
+    @Test
+    fun `an old server has neither v2 nor items`() = runTest {
+        val server = FakeSyncServer(reply(404))
+
+        assertEquals(ServerCapabilities(v2 = false, items = false), api(server).capabilities())
     }
 
     @Test
@@ -235,6 +301,104 @@ class SyncYomiApiTest {
         assertEquals(INVALID_HEADER_MESSAGE, failure!!.message)
         assertFalse(failure.message!!.contains("to\u0000ken"))
         assertTrue(server.requests.isEmpty())
+    }
+
+    @Test
+    fun `extra headers are sent with every request next to the api key`() = runTest {
+        val server = FakeSyncServer(reply(200), reply(200, encoded(backup()), answerHeaders()))
+        val api = api(
+            server,
+            extraHeaders = "CF-Access-Client-Id: id.access,,  CF-Access-Client-Secret:  s3cr:et  ,",
+        )
+
+        api.supportsV2()
+        api.merge(MergeRequest(backup(), cursor = 1, full = false))
+
+        assertEquals(2, server.requests.size)
+        server.requests.forEach {
+            assertEquals("secret", it.headers["X-API-Token"])
+            assertEquals("id.access", it.headers["CF-Access-Client-Id"])
+            assertEquals("s3cr:et", it.headers["CF-Access-Client-Secret"])
+        }
+    }
+
+    @Test
+    fun `every request names the app and its version`() = runTest {
+        val server = FakeSyncServer(
+            reply(200),
+            reply(200, encoded(backup()), answerHeaders()),
+            reply(200),
+            reply(204),
+        )
+        val api = api(server)
+
+        api.supportsV2()
+        api.merge(MergeRequest(backup(), cursor = 1, full = false))
+        api.pullContent(ifNoneMatch = "")
+        api.postEvent("{}")
+
+        assertEquals(4, server.requests.size)
+        server.requests.forEach {
+            assertEquals("TachiyomiSY", it.headers["X-App-Name"])
+            assertEquals("1.13.2", it.headers["X-App-Version"])
+        }
+    }
+
+    @Test
+    fun `a preview build reports its revision as the version`() {
+        assertEquals("1.13.2", syncAppVersion(versionName = "1.13.2", previewRevision = null))
+        assertEquals("r9001", syncAppVersion(versionName = "1.13.2", previewRevision = "9001"))
+    }
+
+    @Test
+    fun `extra headers are not sent or checked while they are switched off`() = runTest {
+        val server = FakeSyncServer(reply(200))
+
+        api(server, extraHeaders = "X-Proxy: token, not-a-header", extraHeadersEnabled = false).supportsV2()
+
+        assertNull(server.requests.single().headers["X-Proxy"])
+    }
+
+    @Test
+    fun `an extra header without a name fails without repeating it`() = runTest {
+        val server = FakeSyncServer(reply(200))
+
+        val failure = runCatching { api(server, extraHeaders = "just-a-token").supportsV2() }.exceptionOrNull()
+
+        assertEquals(INVALID_EXTRA_HEADER_MESSAGE, failure!!.message)
+        assertTrue(server.requests.isEmpty())
+    }
+
+    @Test
+    fun `an extra header that cannot be sent fails without repeating it`() = runTest {
+        val server = FakeSyncServer(reply(200))
+
+        val failure = runCatching { api(server, extraHeaders = "X-Key: to\u0000ken").supportsV2() }.exceptionOrNull()
+
+        assertEquals(INVALID_EXTRA_HEADER_MESSAGE, failure!!.message)
+        assertTrue(server.requests.isEmpty())
+    }
+
+    @Test
+    fun `a value with a comma fails as an invalid pair`() = runTest {
+        val server = FakeSyncServer(reply(200))
+
+        val failure = runCatching { api(server, extraHeaders = "Accept: a, b").supportsV2() }.exceptionOrNull()
+
+        assertEquals(INVALID_EXTRA_HEADER_MESSAGE, failure!!.message)
+        assertTrue(server.requests.isEmpty())
+    }
+
+    @Test
+    fun `an extra header the client sends itself is refused by name`() = runTest {
+        listOf("x-api-token", "Content-Encoding", "X-Sync-Cursor", "x-app-name", "X-App-Version").forEach { name ->
+            val server = FakeSyncServer(reply(200))
+
+            val failure = runCatching { api(server, extraHeaders = "$name: value").supportsV2() }.exceptionOrNull()
+
+            assertEquals(clientHeaderMessage(name), failure!!.message)
+            assertTrue(server.requests.isEmpty())
+        }
     }
 
     @Test
@@ -365,6 +529,46 @@ class SyncYomiApiTest {
         val server = FakeSyncServer(reply(500), reply(200, "{}"))
 
         assertTrue(api(server).postDeletedChapters(listOf("k")).isSuccessful)
+        assertEquals(2, server.requests.size)
+    }
+
+    @Test
+    fun `deletions are posted to the deletions route`() = runTest {
+        val server = FakeSyncServer(reply(200, "{}"))
+
+        api(server).postDeletions(listOf(DeletionItem("chapter", "1|/m\u001f/a")))
+
+        assertEquals("http://sync.example/api/sync/v2/deletions", server.requests.single().url.toString())
+    }
+
+    @Test
+    fun `deletions without a time are posted as kind and key only`() = runTest {
+        val server = FakeSyncServer(reply(200, "{}"))
+
+        api(server).postDeletions(listOf(DeletionItem("chapter", "1|/m\u001f/a")))
+
+        assertEquals("""{"items":[{"kind":"chapter","key":"1|/m\u001f/a"}]}""", server.bodies.single().decodeToString())
+    }
+
+    @Test
+    fun `deletions with a time are posted with it in unix seconds`() = runTest {
+        val server = FakeSyncServer(reply(200, "{}"))
+
+        api(server).postDeletions(listOf(DeletionItem("manga", "1|/b", actionTimeSeconds = 1_700_000_000)))
+
+        assertEquals(
+            """{"items":[{"kind":"manga","key":"1|/b","at":1700000000}]}""",
+            server.bodies.single().decodeToString(),
+        )
+    }
+
+    @Test
+    fun `deletions are retried after a server error`() = runTest {
+        val server = FakeSyncServer(reply(500), reply(200, "{}"))
+
+        val answer = api(server).postDeletions(listOf(DeletionItem("chapter", "k")))
+
+        assertTrue(answer.isSuccessful)
         assertEquals(2, server.requests.size)
     }
 }

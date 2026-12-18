@@ -210,6 +210,9 @@
     <string name="pref_sync_host_summ">Enter the host address for synchronizing your library</string>
     <string name="pref_sync_api_key">API key</string>
     <string name="pref_sync_api_key_summ">Enter the API key to synchronize your library</string>
+    <string name="pref_sync_use_extra_headers">Use extra headers</string>
+    <string name="pref_sync_extra_headers">Extra headers</string>
+    <string name="pref_sync_extra_headers_summ">Enter proxy headers as \"Name: value\", separated by commas. Values can\'t contain commas</string>
     <string name="pref_sync_now_group_title">Sync Actions</string>
     <string name="pref_sync_now">Sync now</string>
     <string name="pref_sync_now_subtitle">Initiate immediate synchronization of your data</string>
@@ -406,8 +409,12 @@ When this option is disabled, the gestures still work the same way, but those in
     <string name="save_search_reorder_done">Done</string>
 
     <!-- Source Categories -->
+    <string name="source_categories">Source categories</string>
     <string name="no_source_categories">No source categories available</string>
     <string name="invalid_category_name">Invalid category name</string>
+    <string name="pref_source_category_counts">Show source counts in categories</string>
+    <string name="pref_source_category_counts_summary">Show the number of sources in each category header</string>
+    <string name="add_category_hint">New category name</string>
 
     <!-- Feed Tab -->
     <string name="feed">Feed</string>
@@ -643,6 +650,8 @@ When this option is disabled, the gestures still work the same way, but those in
     <string name="merge_dedupe_priority_summary">Show each chapter once, from the highest entry below that has it.</string>
     <string name="merge_dedupe_most_summary">Show only the chapters of the entry with the most chapters.</string>
     <string name="merge_dedupe_highest_summary">Show only the chapters of the entry with the highest chapter number.</string>
+    <string name="merge_copy_read_state">Carry read state over</string>
+    <string name="merge_copy_read_state_summary">When a chapter number is read on one entry, the same chapter number on the other entries is marked read when it is released, keeping the original read time.</string>
     <string name="merge_info_source">Info source</string>
     <string name="merge_drag_to_set_priority">Drag to set priority</string>
 

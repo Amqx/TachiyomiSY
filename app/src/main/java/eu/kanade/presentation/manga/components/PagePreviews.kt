@@ -64,7 +64,7 @@ private fun PagePreviewLoading(
 
 @Composable
 private fun PagePreviewRow(
-    onOpenPage: (Int) -> Unit,
+    onOpenPage: (PagePreview) -> Unit,
     items: List<PagePreview>,
 ) {
     Row(
@@ -101,7 +101,7 @@ private fun PagePreviewMore(
 @Composable
 fun PagePreviews(
     pagePreviewState: PagePreviewState,
-    onOpenPage: (Int) -> Unit,
+    onOpenPage: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     rowCount: Int,
 ) {
@@ -131,7 +131,7 @@ fun PagePreviews(
 
 fun LazyListScope.PagePreviewItems(
     pagePreviewState: PagePreviewState,
-    onOpenPage: (Int) -> Unit,
+    onOpenPage: (PagePreview) -> Unit,
     onMorePreviewsClicked: () -> Unit,
     maxWidth: Dp,
     setMaxWidth: (Dp) -> Unit,
@@ -173,12 +173,12 @@ fun LazyListScope.PagePreviewItems(
 fun PagePreview(
     modifier: Modifier,
     page: PagePreview,
-    onOpenPage: (Int) -> Unit,
+    onOpenPage: (PagePreview) -> Unit,
 ) {
     Column(
         modifier
             .clip(MaterialTheme.shapes.small)
-            .clickable { onOpenPage(page.index - 1) },
+            .clickable { onOpenPage(page) },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {

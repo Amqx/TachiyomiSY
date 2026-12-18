@@ -15,6 +15,8 @@ data class RestoredManga(
     // SY -->
     val mergedEntries: List<RestoredMergedEntry> = emptyList(),
     val mergeSettings: RestoredMergeSettings? = null,
+    /** Whether [categoryIds] is every category of the entry, so that an empty list on a newer copy means it has none. */
+    val replacesCategories: Boolean = false,
     // SY <--
 )
 
@@ -37,5 +39,6 @@ data class RestoredMergeSettings(
     val chapterSortMode: Int,
     val infoMangaUrl: String,
     val infoMangaSourceId: Long,
+    val copyReadState: Boolean,
 )
 // SY <--

@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import eu.kanade.tachiyomi.data.backup.models.BackupSource
+import eu.kanade.tachiyomi.data.backup.models.BackupSourceCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupSourcePreferences
 import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
@@ -21,6 +22,7 @@ import eu.kanade.tachiyomi.data.backup.restore.restorers.FeedRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.SourceCategoriesRestorer
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.util.system.createFileInCacheDir
 import exh.source.MERGED_SOURCE_ID
@@ -66,12 +68,14 @@ class BackupRestorer(
     private val feedRestorer: FeedRestorer,
     private val categoriesRestorerFactory: CategoriesRestorer.Factory,
     private val mangaRestorerFactory: MangaRestorer.Factory,
+    private val sourceCategoriesRestorerFactory: SourceCategoriesRestorer.Factory,
     // SY <--
 ) {
 
     // SY -->
     private val categoriesRestorer = categoriesRestorerFactory.create(isSync)
     private val mangaRestorer = mangaRestorerFactory.create(isSync)
+    private val sourceCategoriesRestorer = sourceCategoriesRestorerFactory.create(isSync)
     // SY <--
 
     @AssistedFactory
@@ -88,7 +92,14 @@ class BackupRestorer(
      */
     private var sourceMapping: Map<Long, String> = emptyMap()
 
-    suspend fun restore(uri: Uri, options: RestoreOptions) {
+    // SY -->
+    private var replacesMangaCategories = false
+    // SY <--
+
+    suspend fun restore(uri: Uri, options: RestoreOptions, /* SY --> */ replacesMangaCategories: Boolean = false /* SY <-- */) {
+        // SY -->
+        this.replacesMangaCategories = restoreReplacesMangaCategories(isSync, options, replacesMangaCategories)
+        // SY <--
         val startTime = System.currentTimeMillis()
 
         restoreFromFile(uri, options)
@@ -133,6 +144,9 @@ class BackupRestorer(
         if (options.savedSearches) {
             restoreAmount += 1
         }
+        if (options.sourceCategories) {
+            restoreAmount += 1
+        }
         // SY <--
         if (options.appSettings) {
             restoreAmount += 1
@@ -156,6 +170,9 @@ class BackupRestorer(
                     backup.backupSavedSearches,
                     backup.backupFeeds,
                 )
+            }
+            if (options.sourceCategories) {
+                restoreSourceCategories(backup.backupSourceCategories)
             }
             // SY <--
             if (options.appSettings) {
@@ -227,6 +244,21 @@ class BackupRestorer(
     }
     // SY <--
 
+    // SY -->
+    private fun CoroutineScope.restoreSourceCategories(backupSourceCategories: List<BackupSourceCategory>) = launch {
+        ensureActive()
+        sourceCategoriesRestorer(backupSourceCategories)
+
+        val progress = restoreProgress.incrementAndFetch()
+        notifier.showRestoreProgress(
+            context.stringResource(SYMR.strings.source_categories),
+            progress,
+            restoreAmount,
+            isSync,
+        )
+    }
+    // SY <--
+
     private fun CoroutineScope.restoreManga(
         uri: Uri,
         backupCategories: List<BackupCategory>,
@@ -254,7 +286,7 @@ class BackupRestorer(
             .collect { chunk ->
                 val restoredAsBatch = try {
                     ensureActive()
-                    mangaRestorer.restore(chunk, backupCategories)
+                    mangaRestorer.restore(chunk, backupCategories, /* SY --> */ replacesMangaCategories /* SY <-- */)
                     true
                 } catch (e: Exception) {
                     ensureActive()
@@ -269,7 +301,7 @@ class BackupRestorer(
                         ensureActive()
 
                         try {
-                            mangaRestorer.restore(listOf(it), backupCategories)
+                            mangaRestorer.restore(listOf(it), backupCategories, /* SY --> */ replacesMangaCategories /* SY <-- */)
                         } catch (e: Exception) {
                             ensureActive()
                             val sourceName = sourceMapping[it.source] ?: it.source.toString()
@@ -363,3 +395,8 @@ class BackupRestorer(
         return File("")
     }
 }
+
+// SY -->
+internal fun restoreReplacesMangaCategories(isSync: Boolean, options: RestoreOptions, requested: Boolean): Boolean =
+    isSync && options.categories && requested
+// SY <--

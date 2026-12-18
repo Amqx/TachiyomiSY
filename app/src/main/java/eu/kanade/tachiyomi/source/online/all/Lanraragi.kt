@@ -2,10 +2,13 @@ package eu.kanade.tachiyomi.source.online.all
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.net.toUri
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.POST
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.newCachelessCallWithProgress
 import eu.kanade.tachiyomi.network.parseAs
@@ -19,11 +22,15 @@ import eu.kanade.tachiyomi.source.online.MetadataSource
 import eu.kanade.tachiyomi.source.online.NamespaceSource
 import exh.metadata.MetadataUtil
 import exh.metadata.metadata.LanraragiSearchMetadata
+import exh.metadata.metadata.TankArchive
 import exh.metadata.metadata.base.RaisedTag
 import exh.source.DelegatedHttpSource
 import kotlinx.coroutines.delay
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -35,7 +42,9 @@ import tachiyomi.core.common.util.lang.runAsObservable
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * SY-specific file
@@ -77,11 +86,12 @@ class Lanraragi(
 
     private suspend fun customMangaDetailsRequest(manga: SManga): Request {
         val id = if (manga.url.startsWith("/api/search/random")) {
-            getRandomID(Uri.parse(manga.url).encodedQuery.toString())
+            getRandomID(manga.url.toUri().encodedQuery.toString())
         } else {
             getReaderId(manga.url)
         }
-        val uri = getApiUriBuilder("/api/archives/$id/metadata").build()
+        val path = if (id.startsWith("TANK_")) "/api/tankoubons/$id/full" else "/api/archives/$id/metadata"
+        val uri = getApiUriBuilder(path).build()
 
         return GET(uri.toString(), headers)
     }
@@ -97,17 +107,35 @@ class Lanraragi(
     }
 
     override suspend fun parseIntoMetadata(metadata: LanraragiSearchMetadata, input: Response) {
-        val archive = with(jsonParser) { input.parseAs<Archive>() }
+        val rawTags = if (input.request.url.pathSegments.contains("tankoubons")) {
+            val tankoubon = with(jsonParser) { input.parseAs<TankoubonFull>().result }
+            with(metadata) {
+                arcId = tankoubon.id
+                title = tankoubon.name
+                summary = tankoubon.summary
+                pageCount = tankoubon.fullData.sumOf { it.pagecount }
+                archives = tankoubon.fullData.map { TankArchive(it.arcid, it.pagecount) }
+                filename = null
+                extension = null
+            }
+            tankoubon.tags?.ifBlank { null }
+        } else {
+            val archive = with(jsonParser) { input.parseAs<Archive>() }
+            with(metadata) {
+                arcId = archive.arcid
+                title = archive.title
+                summary = archive.summary
+                pageCount = archive.pagecount
+                archives = null
+                filename = archive.filename
+                extension = archive.extension
+            }
+            archive.tags?.ifBlank { null }
+        }
 
         with(metadata) {
-            arcId = archive.arcid
-
-            title = archive.title
-
-            summary = archive.summary
-
             tags.clear()
-            archive.tags?.split(',')
+            rawTags?.split(',')
                 ?.mapTo(tags) {
                     val tag = it.trim()
                     if (
@@ -139,12 +167,6 @@ class Lanraragi(
                     }
                 }
 
-            pageCount = archive.pagecount
-
-            filename = archive.filename
-
-            extension = archive.extension
-
             baseUrl = this@Lanraragi.baseUrl
         }
     }
@@ -160,21 +182,61 @@ class Lanraragi(
         val extension: String,
     )
 
+    @Serializable
+    data class TankoubonFull(
+        val result: Tankoubon,
+    )
+
+    @Serializable
+    data class Tankoubon(
+        val id: String,
+        val name: String,
+        val summary: String?,
+        val tags: String?,
+        @SerialName("full_data")
+        val fullData: List<Archive>,
+    )
+
     override suspend fun getPagePreviewList(manga: SManga, chapters: List<SChapter>, page: Int): PagePreviewPage {
+        val readerId = getReaderId(manga.url)
         val metadata = fetchOrLoadMetadata(manga) {
             client.newCall(customMangaDetailsRequest(manga)).awaitSuccess()
         }
-        return PagePreviewPage(
-            page,
-            (1..(metadata.pageCount ?: 1)).map { index ->
-                PagePreviewInfo(
-                    index,
-                    imageUrl = LanraragiSearchMetadata.getThumbnailUri(baseUrl, metadata.arcId!!, index),
-                )
-            },
-            false,
-            1,
-        )
+        return if (readerId.startsWith("TANK_")) {
+            val archives = metadata.archives.orEmpty()
+            val archive = archives.getOrNull(page - 1)
+            val chapterUrl = archive?.arcid?.let { arcId ->
+                chapters.find { it.url.contains("/api/archives/$arcId/") }?.url
+            }
+            val pagePreviews = archive?.let {
+                (1..it.pagecount).map { chapterPage ->
+                    PagePreviewInfo(
+                        index = chapterPage,
+                        imageUrl = LanraragiSearchMetadata.getThumbnailUri(baseUrl, it.arcid, chapterPage),
+                        chapterUrl = chapterUrl,
+                        chapterPage = chapterPage,
+                    )
+                }
+            }.orEmpty()
+            PagePreviewPage(
+                page,
+                pagePreviews,
+                page < archives.size,
+                archives.size,
+            )
+        } else {
+            PagePreviewPage(
+                page,
+                (1..(metadata.pageCount ?: 1)).map { index ->
+                    PagePreviewInfo(
+                        index,
+                        imageUrl = LanraragiSearchMetadata.getThumbnailUri(baseUrl, metadata.arcId!!, index),
+                    )
+                },
+                false,
+                1,
+            )
+        }
     }
 
     private suspend fun requestPreviewImage(page: PagePreviewInfo, cacheControl: CacheControl?): Response {
@@ -198,9 +260,10 @@ class Lanraragi(
     @Serializable
     data class TaskProgress(
         val state: String,
+        val notes: Map<String, JsonElement>? = null,
     )
 
-    suspend fun minionJobDone(jobId: Int): Boolean {
+    private suspend fun minionJobProgress(jobId: Int): TaskProgress {
         return client.newCall(
             GET(
                 getApiUriBuilder("/api/minion/$jobId").build().toString(),
@@ -208,41 +271,74 @@ class Lanraragi(
             ),
         ).awaitSuccess().let {
             with(jsonParser) {
-                it.parseAs<TaskProgress>().state == "finished"
+                it.parseAs<TaskProgress>()
             }
         }
     }
 
+    /**
+     * Server deduplicates concurrent calls, so this is safe per page. Null when no wait is needed.
+     */
+    private suspend fun queuePageThumbnails(page: PagePreviewInfo): Int? {
+        val archiveId = THUMBNAIL_ID_REGEX.find(page.imageUrl)?.groupValues?.get(1) ?: return null
+        val uri = getApiUriBuilder("/api/archives/$archiveId/files/thumbnails").build()
+        val response = client.newCall(POST(uri.toString(), headers = headers)).await()
+        return if (response.code == 202) {
+            with(jsonParser) {
+                response.parseAs<ThumbnailTask>()
+            }.job
+        } else {
+            response.close()
+            null
+        }
+    }
+
+    private suspend fun waitForPageThumbnail(jobId: Int, index: Int) {
+        var interval = 250.milliseconds
+        var elapsed = Duration.ZERO
+        while (elapsed < THUMBNAIL_TIMEOUT) {
+            delay(interval)
+            elapsed += interval
+            interval = (interval * 2).coerceAtMost(2.seconds)
+            val progress = minionJobProgress(jobId)
+            if (progress.state == "failed") {
+                throw IOException("Thumbnail generation failed")
+            }
+            val pageProcessed = progress.notes?.get(index.toString())
+                ?.let { it as? JsonPrimitive }?.content == "processed"
+            if (progress.state == "finished" || pageProcessed) {
+                return
+            }
+        }
+        throw IOException("Thumbnail not ready")
+    }
+
     override suspend fun fetchPreviewImage(page: PagePreviewInfo, cacheControl: CacheControl?): Response {
-        return requestPreviewImage(page, cacheControl).let {
+        // Pages past the cover 202 while the server generates the thumbnail; wait for the batch job instead.
+        if (page.index > 1) {
+            queuePageThumbnails(page)?.let { waitForPageThumbnail(it, page.index) }
+        }
+        return requestPreviewImage(page, cacheControl).also {
             if (it.code == 202) {
-                val task = with(jsonParser) {
-                    it.parseAs<ThumbnailTask>()
-                }
-                var tries = 0
-                do {
-                    if (tries > 1) {
-                        delay(200.milliseconds)
-                    }
-                    val jobDone = minionJobDone(task.job)
-                } while (!jobDone && tries++ < 3)
-                requestPreviewImage(page, cacheControl).apply {
-                    if (code == 202) {
-                        throw IOException("Thumbnail not ready")
-                    }
-                }
-            } else {
-                it
+                it.close()
+                throw IOException("Thumbnail not ready")
             }
         }
     }
 
     companion object {
+        val LANRARAGI_SOURCE_IDS = listOf(
+            4482480338677079857L, // LANraragi (1)
+            6188058704030343819L, // LANraragi (2)
+        )
+
         private val jsonParser = Json {
             ignoreUnknownKeys = true
         }
 
-        private val READER_ID_REGEX = Regex("""/reader\?id=(\w{40})""")
-        private val THUMBNAIL_ID_REGEX = Regex("""/(\w{40})/thumbnail""")
+        private val READER_ID_REGEX = Regex("""/reader\?id=(\w{40}|TANK_[0-9]{10})""")
+        private val THUMBNAIL_ID_REGEX = Regex("""/(\w{40}|TANK_[0-9]{10})/thumbnail""")
+
+        private val THUMBNAIL_TIMEOUT = 30.seconds
     }
 }
