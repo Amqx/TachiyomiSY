@@ -25,6 +25,7 @@ import dev.zacsweers.metrox.viewmodel.LocalMetroViewModelFactory
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.util.system.openInBrowser
+import exh.ui.IncognitoTextInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -42,7 +43,13 @@ inline fun ComponentActivity.setComposeContent(
                 LocalMetroViewModelFactory provides appGraph.viewModelFactory,
                 LocalUriHandler provides remember { ToastingUriHandler(this) },
             ) {
-                content()
+                // SY -->
+                IncognitoTextInput(appGraph.basePreferences) {
+                    // SY <--
+                    content()
+                    // SY -->
+                }
+                // SY <--
             }
         }
     }
@@ -59,7 +66,13 @@ fun ComposeView.setComposeContent(
                 LocalContentColor provides MaterialTheme.colorScheme.onBackground,
                 LocalUriHandler provides remember { ToastingUriHandler(context) },
             ) {
-                content()
+                // SY -->
+                IncognitoTextInput(context.appGraph.basePreferences) {
+                    // SY <--
+                    content()
+                    // SY -->
+                }
+                // SY <--
             }
         }
     }
